@@ -91,3 +91,28 @@
 - 그래서 512MB 컨테이너는 힙이 128MB, 2GB 컨테이너는 512MB 만 쓴다
     - `-XX: -UseContainerSupport`(JVM의 컨테이너 한도 인식 기능) 을 끄면 한도를 무시하고 VM RAM 의 25% (1964MB) 로 계산한다
 - NMT(Native Memory Tracking, JVM이 자기 메모리를 영역별로 집계해 보여주는 진단 기능)로 보면 reserved(주소만 예약, VIRT 쪽)와 committed 즉 커밋한 양을 보여준다
+
+</br>
+
+### Node 기준
+
+- V8 힙 한도는 컨테이너 한도를 따라가고, 대략 한도의 50% 안팎이다
+- Buffer(바이너리 데이터를 담는 Node 객체)를 500MB까지 써도 힙 한도(268MB)와 무관하게 늘어나다 cgroup 한도에서 SIGKILL 을 받는다
+    - Buffer는 external 메모리 (V8 힙 바깥에 C++ 쪽이 직접 잡는 메모리)라서 그렇다
+- `--max-old-space-size` (V8 힙 상한 옵션)는 JS 객체 힙만 막는다
+
+</br>
+
+### 쿠버네티스 기준
+
+- 메모리 limit(컨테이너가 쓸 수 있는 상한)은 커널 OOM Kill 로 나오게된다
+- 미리 막는 게 아니라 넘는 순간 죽인다는 뜻이다
+- request(이 컨테이너에 최소 이만큼 필요하다는 선언)는 주로 스케줄링(파드를 어느 노드에 놓을지 고르는 일)에 쓰인다
+- QoS(request/limit 설정에 따라 붙는 등급)는 Guaranteed(request=limit), Burstable(request < limit), BestEffort(둘 다 없음) 이다
+    - 노드가 압박을 받으면 BestEffort -> Burstable -> Guaranteed 순서로 쫓겨나고, request를 넘겨 쓰는 파드만 후보가 된다
+- 노드 압박 eviction은 `memory.available = capacity - workingSet` 으로 판단한다
+    - workingSet : 쿠버네티스가 "사용 중"으로 보는 메모리이며 `inactive_file`(최근에 안 쓴 파일 캐시)를 뺀 값이다
+    - eviction: kubelet 이 파드를 정상 종료시킴, 컨테이너 OOM Kill 과는 다른 경로이다
+- `emptyDir: medium: Memory`(RAM 위에 만드는 임시 디렉터리, tmpfs)에 쓴 파일은 컨테이너 메모리로 집계된다
+
+**결국 메모리 한도를 아는 것의 기준은 커널(cgroup)뿐이고, 런타임은 그 한도를 읽고 자기 할당량을 정할 뿐이며, 그 몫 밖의 메모리는 아무도 막지않는다**
