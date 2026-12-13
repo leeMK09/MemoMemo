@@ -101,6 +101,37 @@
     - Buffer는 external 메모리 (V8 힙 바깥에 C++ 쪽이 직접 잡는 메모리)라서 그렇다
 - `--max-old-space-size` (V8 힙 상한 옵션)는 JS 객체 힙만 막는다
 
+**메모리가 지나가는 계층**
+
+- `Buffer.allocUnsafeSlow(64KB)` 한 줄이 실제로 RAM을 받기까지 네 계층을 거친다
+
+```text
+JS 코드             Buffer.allocUnsafeSlow(65536)
+   │
+Node / V8          ArrayBuffer 백킹 스토어 요청 → process.memoryUsage().arrayBuffers 에 집계
+   │ malloc(65536)
+glibc malloc       자기가 이미 받아 둔 메모리에서 잘라 줌, 모자라면 커널에 요청
+   │ brk / mmap (시스템 호출)
+커널
+```
+
+- 이후 마지막 커널은 가상 주소만 배정했다가, 첫 쓰기 때 페이지 폴트가 발생하여 실제 물리 페이지를 배정한다
+    - 이때 RSS 에 집계된다
+- Node/V8 은 `arrayBuffers`, `external` 을 통해 메모리를 계산하고 이 값이 줄어드는 시점은 JS 객체가 GC되어 `free()`를 부를 때 줄어든다
+    - 그 아래에서는 위 계층처럼 `glibc`, `malloc` 이 존재하고 이후 커널이 cgroup, memory.current 값으로 실제 Node 의 메모리 계산에 포함된다
+        - `glibc` 가 `munmap`/`brk` 축소, 이 페이지를 더 안 쓴다고 커널에 알리는 호출을 하면 해당 값이 줄어든다
+- 핵심은 Node의 값과 커널의 값 사이에 `glibc`가 끼어 있다는 점이다, `free()`가 불렸다고 커널 쪽 값이 줄어든다는 보장은 없다
+
+> mmap 과 munmap 은 시스템 콜
+>
+> - 둘 다 프로세스의 가상 주소 공간에서 영역을 만들거나 없애는 함수
+> - mmap : 주소 공간에 새 영역을 하나 만들어 달라는 요청
+>     - 요청 시 커널 VMA(가상 메모리 영역 기록, /proc/self/maps 의 한 줄) 하나 추가
+>     - 물리 메모리는 아직 할당하지 않음 → 처음 쓰기 (페이지마다) 시 page fault 가 발생하며 커널이 0으로 채운 4KB 물리 페이지를 붙임
+> - munmap : 그 영역을 없애 달라는 요청
+>     - 커널 VMA 삭제 + 페이지 테이블 항목 삭제 + 물리 페이지 즉시 해제
+>     - munmap을 부르는 순간 RSS가 바로 줄어든다는 것이다
+
 </br>
 
 ### 쿠버네티스 기준
@@ -116,3 +147,7 @@
 - `emptyDir: medium: Memory`(RAM 위에 만드는 임시 디렉터리, tmpfs)에 쓴 파일은 컨테이너 메모리로 집계된다
 
 **결국 메모리 한도를 아는 것의 기준은 커널(cgroup)뿐이고, 런타임은 그 한도를 읽고 자기 할당량을 정할 뿐이며, 그 몫 밖의 메모리는 아무도 막지않는다**
+
+```
+
+```
