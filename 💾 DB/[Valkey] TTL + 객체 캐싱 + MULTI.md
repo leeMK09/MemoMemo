@@ -84,3 +84,19 @@
     - 스크립트가 건드리는 키는 전부 `KEYS` 인자로 넘겨야 한다, 클러스터는 키 이름으로 노드를 고르기 때문에 한 스크립트의 키들이 같은 hash slot에 있어야 한다
     - `{product:1}:stock`처럼 hash tag로 묶는다
         - hash tag: 중괄호 안 부분만 slot 계산에 쓰기 하는 표기
+
+</br>
+
+## Valkey 분산락 한계
+
+**만료된 뒤의 DEL이 남은 락을 지운다**
+
+```text
+A: SET lock tokA NX PX 500 → OK, 그 뒤 600ms 정지 (그사이 만료)
+B: SET lock tokB NX PX 5000 → OK
+A: DEL lock → 1             ← B의 락을 지움
+C: SET lock tokC NX PX 5000 → OK   → B와 C가 동시에 락 보유
+```
+
+- 같은 상황에서 `DELIFEQ lock tokA` 는 0을 돌려주고 B의 락은 그대로 남는다
+- 다만 DELIFEQ가 막는 건 남은 락 삭제까지이며 A가 만료된 뒤에 공유 자원에 쓰는 것은 막지못한다
